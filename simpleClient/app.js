@@ -249,10 +249,14 @@ function scheduleSendViewportSize() {
 }
 
 function sendViewportSize() {
-  const { width, height } = getAvailableBoxSizePx();
-  if (width > 0 && height > 0) {
-    sendViewportSizeIfChanged(width, height);
-  }
+  const box = getAvailableBoxSizePx();
+  if (box.width <= 0 || box.height <= 0) return;
+
+  const { videoWidth, videoHeight } = videoEl;
+  const target = videoWidth > 0 && videoHeight > 0
+    ? computeFitSize(box.width, box.height, videoWidth, videoHeight)
+    : box;
+  sendViewportSizeIfChanged(target.width, target.height);
 }
 
 const VIEWPORT_SIZE_TOLERANCE_PX = 2;
