@@ -91,8 +91,8 @@ internal static class Program
         else if (windowMonitorSpec.Length > 0) windowMonitorName = windowMonitorSpec;
 
 
-        Application.Init();
-        Console.WriteLine($"[Gst] Version: {GstNativeInterop.GetVersionString()}");
+        ProcessTuning.DisablePowerThrottling();
+        ProcessTuning.LogMemory("起動直後");
 
         try
         {
@@ -106,10 +106,6 @@ internal static class Program
         {
             Console.WriteLine($"[Config] モニター一覧の取得に失敗: {ex.Message}");
         }
-
-        var mainLoop = new GLib.MainLoop();
-        var glibThread = new Thread(() => mainLoop.Run()) { IsBackground = true };
-        glibThread.Start();
 
         var config = new HostConfig
         {
@@ -180,6 +176,8 @@ internal static class Program
             };
             Console.WriteLine($"[Config] fps={perConnectionConfig.Framerate}, codec={perConnectionConfig.Codec}, bitrate={perConnectionConfig.BitrateKbps}kbps");
 
+            EnsureGstInitialized();
+            ProcessTuning.BeginStreaming();
             var session = new WebRtcSession(client, perConnectionConfig);
             lock (sessionLock) { currentSession = session; }
 
@@ -188,10 +186,13 @@ internal static class Program
                 Console.WriteLine("[Session] Client disconnected, tearing down pipeline");
                 try { session.Dispose(); }
                 catch (Exception ex) { Console.WriteLine($"[Session] Dispose failed: {ex.Message}"); }
+                bool wasCurrent;
                 lock (sessionLock)
                 {
-                    if (ReferenceEquals(currentSession, session)) currentSession = null;
+                    wasCurrent = ReferenceEquals(currentSession, session);
+                    if (wasCurrent) currentSession = null;
                 }
+                if (wasCurrent) ProcessTuning.EndStreaming();
             };
 
             try
@@ -228,13 +229,36 @@ internal static class Program
             Console.WriteLine("Shutting down...");
             DisposeActiveSession();
             server.Stop();
-            mainLoop.Quit();
+            _mainLoop?.Quit();
             Environment.Exit(0);
         };
 
         Console.WriteLine("Ctrl+C で終了します。");
         await server.RunAsync();
         return 0;
+    }
+
+    private static GLib.MainLoop? _mainLoop;
+    private static readonly object GstInitLock = new();
+
+    /// <summary>
+    /// GStreamer の初期化(プラグインの読み込みで大きなメモリを使う)は、最初の接続時まで遅らせる。
+    /// 接続待ちの間のメモリ使用量を抑えるため。2回目以降は何もしない。
+    /// </summary>
+    private static void EnsureGstInitialized()
+    {
+        lock (GstInitLock)
+        {
+            if (_mainLoop is not null) return;
+
+            Application.Init();
+            Console.WriteLine($"[Gst] Version: {GstNativeInterop.GetVersionString()}");
+
+            var mainLoop = new GLib.MainLoop();
+            new Thread(() => mainLoop.Run()) { IsBackground = true }.Start();
+            _mainLoop = mainLoop;
+            ProcessTuning.LogMemory("GStreamer 初期化後");
+        }
     }
 
     private static string? GetArg(string[] args, string name)

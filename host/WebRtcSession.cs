@@ -1157,7 +1157,7 @@ internal sealed class WebRtcSession : IDisposable
             "videoconvert name=vconv !",
             "videocrop name=vcrop !",
             "video/x-raw,format=I420 !",
-            "queue name=vqueue1 max-size-buffers=2 leaky=downstream !",
+            "queue name=vqueue1 max-size-buffers=4 leaky=downstream !",
             "videoconvert name=vconv2 !",
             BuildVideoEncoderDescription(config, config.BitrateKbps) + " !",
             videoCapsAndPay,
@@ -1468,10 +1468,81 @@ internal sealed class WebRtcSession : IDisposable
         _client.MessageReceived -= OnSignalingMessage;
         if (_pipeline is not null)
         {
-            _pipeline.SetState(State.Null);
-            _pipeline.Dispose();
+            var pipeline = _pipeline;
+            var channel = _controlChannelHandle;
+            _isControlChannelOpen = false;
+
+            try
+            {
+                pipeline.Bus.Message -= OnBusMessage;
+                pipeline.Bus.RemoveSignalWatch();
+            }
+            catch (Exception ex) { Console.WriteLine($"[Session] Bus cleanup failed: {ex.Message}"); }
+
+            if (channel != IntPtr.Zero)
+            {
+                try { GstNativeInterop.gst_webrtc_data_channel_close(channel); }
+                catch (Exception ex) { Console.WriteLine($"[Session] Data channel close failed: {ex.Message}"); }
+            }
+
+            pipeline.SetState(State.Null);
+
+            if (channel != IntPtr.Zero)
+            {
+                _controlChannelHandle = IntPtr.Zero;
+                GstNativeInterop.g_object_unref(channel);
+            }
+
+            lock (_windowLock) { ReleaseElementWrappers(); }
+            LogRefCounts(pipeline);
+
+            pipeline.Dispose();
             _pipeline = null;
         }
+    }
+
+    /// <summary>保持している要素・パッド(GStreamer オブジェクトへの参照)を解放する。解放しないと GC まで残る。</summary>
+    private void ReleaseElementWrappers()
+    {
+        foreach (var obj in new GLib.Object?[]
+        {
+            _captureSelPad, _blackSelPad, _captureSourceElement, _videoQueue1Element, _videoEncoderElement,
+            _videoPayloaderElement, _videoQueue2Element, _videoConvertElement, _videoCropElement, _videoConvert2Element,
+        })
+        {
+            try { obj?.Dispose(); }
+            catch (Exception ex) { Console.WriteLine($"[Session] Wrapper release failed: {ex.Message}"); }
+        }
+
+        _captureSelPad = null;
+        _blackSelPad = null;
+        _captureSourceElement = null;
+        _videoQueue1Element = null;
+        _videoEncoderElement = null;
+        _videoPayloaderElement = null;
+        _videoQueue2Element = null;
+        _videoConvertElement = null;
+        _videoCropElement = null;
+        _videoConvert2Element = null;
+    }
+
+    /// <summary>
+    /// 診断用: 破棄直前の参照カウントを出す。パイプライン自体は 1、各要素は(パイプライン + 取得した一時参照)で
+    /// 2 前後が目安。極端に大きい要素は、どこかが参照を持ち続けている(リークしている)可能性がある。
+    /// </summary>
+    private static void LogRefCounts(Pipeline pipeline)
+    {
+        try
+        {
+            var parts = new List<string> { $"pipeline={GstNativeInterop.GetRefCount(pipeline.Handle)}" };
+            foreach (var name in new[] { "sendrecv", "capturesrc", "venc", "vsel", "vpay" })
+            {
+                using var element = pipeline.GetByName(name);
+                if (element is not null) parts.Add($"{name}={GstNativeInterop.GetRefCount(element.Handle)}");
+            }
+            Console.WriteLine($"[Session] ref_count before dispose: {string.Join(", ", parts)}");
+        }
+        catch (Exception ex) { Console.WriteLine($"[Session] ref_count log failed: {ex.Message}"); }
     }
 }
 

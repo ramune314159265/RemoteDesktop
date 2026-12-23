@@ -82,6 +82,16 @@ internal static class GstNativeInterop
         return channel;
     }
 
+    [DllImport(GLib, CallingConvention = CallingConvention.Cdecl, EntryPoint = "g_object_unref")]
+    public static extern void g_object_unref(IntPtr obj);
+
+    [DllImport(GstWebRtc, CallingConvention = CallingConvention.Cdecl, EntryPoint = "gst_webrtc_data_channel_close")]
+    public static extern void gst_webrtc_data_channel_close(IntPtr channel);
+
+    /// <summary>GObject の参照カウント(GObject 構造体の先頭: GTypeInstance のポインタ1個分の次)。診断用。</summary>
+    public static int GetRefCount(IntPtr obj)
+        => obj == IntPtr.Zero ? 0 : Marshal.ReadInt32(obj, IntPtr.Size);
+
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     public delegate void DataChannelSimpleCallback(IntPtr channel, IntPtr userData);
 
