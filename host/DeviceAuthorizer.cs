@@ -54,6 +54,12 @@ internal sealed class DeviceAuthorizer
         catch (Exception ex) { Console.WriteLine($"[Auth] 古い通知の削除に失敗: {ex.Message}"); }
     }
 
+    /// <summary>ホスト PC での承認待ち(トースト通知への応答待ち)があるか。</summary>
+    public bool IsApprovalInProgress
+    {
+        get { lock (_lock) { return _approvalInProgress; } }
+    }
+
     /// <summary>
     /// 接続直後のクライアントに認証を要求する。認証できたら onAuthenticated を呼ぶ。
     /// 認証できない場合は接続を閉じる。

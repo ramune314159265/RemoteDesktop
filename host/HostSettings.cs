@@ -53,6 +53,12 @@ internal sealed class HostSettings
     /// <summary>wss(TLS) の待ち受けポート (--wss-port)。0/未指定で wss 無効。</summary>
     public int? WssPort { get; set; }
 
+    /// <summary>
+    /// true にすると、配信が終わるたびにホストを再起動してメモリを完全に解放する (--recycle / --no-recycle)。
+    /// 未指定なら --noconsole で起動したときだけ有効。
+    /// </summary>
+    public bool? RecycleAfterSession { get; set; }
+
     /// <summary>TLS 証明書(PFX/PEM)のパス (--cert)。</summary>
     public string? Cert { get; set; }
 

@@ -15,12 +15,12 @@ internal static class Program
     private static extern bool FreeConsole();
 
     /// <summary>コンソールから切り離し、ログ出力を実行ファイルと同じフォルダの host.log へ向ける。</summary>
-    private static void RunInBackground()
+    private static void RunInBackground(bool append)
     {
         try
         {
             var logPath = System.IO.Path.Combine(AppContext.BaseDirectory, "host.log");
-            var stream = new System.IO.FileStream(logPath, System.IO.FileMode.Create, System.IO.FileAccess.Write, System.IO.FileShare.ReadWrite);
+            var stream = new System.IO.FileStream(logPath, append ? System.IO.FileMode.Append : System.IO.FileMode.Create, System.IO.FileAccess.Write, System.IO.FileShare.ReadWrite);
             var writer = System.IO.TextWriter.Synchronized(new System.IO.StreamWriter(stream) { AutoFlush = true });
             Console.SetOut(writer);
             Console.SetError(writer);
@@ -40,9 +40,17 @@ internal static class Program
             return 0;
         }
 
-        if (Array.IndexOf(args, "--noconsole") >= 0)
+        var restartedFrom = int.TryParse(GetArg(args, "--restarted-from"), out var parentPid) ? parentPid : 0;
+        if (restartedFrom > 0)
         {
-            RunInBackground();
+            try { System.Diagnostics.Process.GetProcessById(restartedFrom).WaitForExit(15000); }
+            catch { }
+        }
+
+        var noConsole = Array.IndexOf(args, "--noconsole") >= 0;
+        if (noConsole)
+        {
+            RunInBackground(append: restartedFrom > 0);
         }
 
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
@@ -128,6 +136,48 @@ internal static class Program
         var server = new SignalingServer(prefix, wssOptions);
 
         var authorizer = new DeviceAuthorizer(Path.Combine(AppContext.BaseDirectory, "authorized_devices.json"));
+        var recycleAfterSession = Array.IndexOf(args, "--recycle") >= 0
+            || (Array.IndexOf(args, "--no-recycle") < 0 && (settings.RecycleAfterSession ?? noConsole));
+        Timer? recycleTimer = null;
+
+        void ScheduleRecycle()
+        {
+            recycleTimer?.Dispose();
+            recycleTimer = new Timer(_ =>
+            {
+                lock (sessionLock)
+                {
+                    if (currentSession is not null) return;
+                }
+                if (authorizer.IsApprovalInProgress) return;
+
+                try
+                {
+                    Console.WriteLine("[Session] メモリを解放するためホストを再起動します");
+                    server.Stop();
+                    var startInfo = new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!)
+                    {
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                        WorkingDirectory = AppContext.BaseDirectory,
+                    };
+                    for (var i = 0; i < args.Length; i++)
+                    {
+                        if (args[i] == "--restarted-from") { i++; continue; }
+                        startInfo.ArgumentList.Add(args[i]);
+                    }
+                    startInfo.ArgumentList.Add("--restarted-from");
+                    startInfo.ArgumentList.Add(Environment.ProcessId.ToString());
+                    System.Diagnostics.Process.Start(startInfo);
+                    Environment.Exit(0);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[Session] ホストの再起動に失敗: {ex.Message}");
+                }
+            }, null, 3000, Timeout.Infinite);
+        }
+
         if (wssPort <= 0)
         {
             Console.WriteLine("[Auth] 警告: wss が無効です。ws:// のままだと認証トークンが暗号化されずに流れます。--wss-port の指定を推奨します。");
@@ -192,7 +242,11 @@ internal static class Program
                     wasCurrent = ReferenceEquals(currentSession, session);
                     if (wasCurrent) currentSession = null;
                 }
-                if (wasCurrent) ProcessTuning.EndStreaming();
+                if (wasCurrent)
+                {
+                    ProcessTuning.EndStreaming();
+                    if (recycleAfterSession) ScheduleRecycle();
+                }
             };
 
             try

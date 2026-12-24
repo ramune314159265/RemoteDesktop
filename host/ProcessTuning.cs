@@ -91,7 +91,32 @@ internal static class ProcessTuning
             GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
         }
         catch { }
+        CompactHeaps();
         LogMemory("配信終了後");
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern int GetProcessHeaps(int count, IntPtr[] heaps);
+
+    [DllImport("kernel32.dll")]
+    private static extern UIntPtr HeapCompact(IntPtr heap, uint flags);
+
+    /// <summary>ネイティブのヒープで空いている領域を OS へ返す(使用中のメモリ=PrivateMemory を減らす)。</summary>
+    private static void CompactHeaps()
+    {
+        try
+        {
+            var heaps = new IntPtr[256];
+            var count = Math.Min(GetProcessHeaps(heaps.Length, heaps), heaps.Length);
+            for (var i = 0; i < count; i++)
+            {
+                HeapCompact(heaps[i], 0);
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[Tuning] ヒープの圧縮に失敗: {ex.Message}");
+        }
     }
 
     public static void LogMemory(string label)
